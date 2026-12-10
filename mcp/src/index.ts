@@ -10,6 +10,7 @@ import { getStorage } from "firebase-admin/storage";
 import sharp from "sharp";
 import { z } from "zod";
 import { registerHueTools } from "./hue-tools.js";
+import { effectInput, effectSlot, imageWall, musicInput, musicSlot } from "./slots.js";
 
 const projectId = process.env.MIRAGE_FIREBASE_PROJECT ?? "mirage-arcane";
 const email = process.env.MIRAGE_USER_EMAIL;
@@ -116,7 +117,9 @@ server.registerTool(
   {
     description:
       "Create a scene, or update one when id is given. On update, only the fields you pass change. " +
-      "hueSceneID is the Hue CLIP v2 scene id. playlistURI is a Spotify URI. Use attach_image for the picture.",
+      "A scene has slots: lights (hueSceneID, the Hue CLIP v2 scene id), music (Spotify or YouTube), " +
+      "effect (a YouTube sound over the music), and the projector wall (set an image with attach_image). " +
+      "YouTube videos are checked with YouTube and must allow playing outside YouTube.",
     inputSchema: {
       id: z.string().min(1).optional(),
       locationId: z.string().min(1).optional().describe("Required when creating a scene"),
@@ -124,16 +127,24 @@ server.registerTool(
       order: z.number().int().optional(),
       hueSceneID: z.string().uuid().nullable().optional(),
       hueDynamic: z.boolean().optional().describe("True plays the Hue scene's animated palette"),
-      playlistURI: z.string().regex(/^spotify:(playlist|album):[A-Za-z0-9]+$/).nullable().optional(),
-      playlistName: z.string().nullable().optional(),
-      shuffle: z.boolean().optional(),
-      volume: z.number().int().min(0).max(100).nullable().optional(),
+      music: musicInput,
+      effect: effectInput,
       fadeSeconds: z.number().min(0).max(10).optional(),
     },
   },
-  async ({ id, ...fields }) => {
-    if (fields.locationId && !(await (await collection("locations")).doc(fields.locationId).get()).exists) {
-      return failure(`No location with id ${fields.locationId}.`);
+  async ({ id, music, effect, ...rest }) => {
+    if (rest.locationId && !(await (await collection("locations")).doc(rest.locationId).get()).exists) {
+      return failure(`No location with id ${rest.locationId}.`);
+    }
+    let fields: DocumentData;
+    try {
+      fields = {
+        ...rest,
+        ...(music === undefined ? {} : { music: await musicSlot(music) }),
+        ...(effect === undefined ? {} : { effect: await effectSlot(effect) }),
+      };
+    } catch (error) {
+      return failure((error as Error).message);
     }
     const scenes = await collection("scenes");
     if (id) {
@@ -143,10 +154,12 @@ server.registerTool(
     }
     if (!fields.name || !fields.locationId) return failure("A new scene needs name and locationId.");
     const reference = await scenes.add({
+      hueDynamic: false,
+      fadeSeconds: 2,
+      music: null,
+      effect: null,
+      wall: null,
       ...fields,
-      shuffle: fields.shuffle ?? true,
-      hueDynamic: fields.hueDynamic ?? false,
-      fadeSeconds: fields.fadeSeconds ?? 2,
     });
     return result({ id: reference.id, name: fields.name });
   },
@@ -198,7 +211,7 @@ server.registerTool(
       .toBuffer();
     const imageHash = createHash("sha256").update(jpeg).digest("hex");
     await bucket.file(`users/${await uid()}/images/${imageHash}.jpg`).save(jpeg, { contentType: "image/jpeg" });
-    await scenes.doc(sceneId).update({ imageHash });
+    await scenes.doc(sceneId).update({ wall: imageWall(imageHash) });
     return result({ sceneId, imageHash, bytes: jpeg.length });
   },
 );

@@ -19,6 +19,53 @@ struct LightDesign: Codable, Hashable {
     var actions: [Action]
 }
 
+struct SpotifyMusic: Codable, Hashable {
+    var uri: String
+    var name: String?
+    var shuffle = true
+    /// nil leaves the volume as it is.
+    var volume: Int?
+}
+
+/// A YouTube video that the Mac player plays in a loop until the next scene.
+struct YouTubeClip: Codable, Hashable {
+    var videoId: String
+    var title: String?
+    var volume = 100
+
+    /// Accepts a bare 11-character id or any common YouTube link.
+    static func videoID(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        func valid(_ candidate: String?) -> String? {
+            guard let candidate, candidate.count == 11,
+                  candidate.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+            return candidate
+        }
+        if let id = valid(trimmed) { return id }
+        guard let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"),
+              let host = url.host?.lowercased() else { return nil }
+        if host == "youtu.be" { return valid(url.pathComponents.dropFirst().first) }
+        guard host == "youtube.com" || host.hasSuffix(".youtube.com") else { return nil }
+        let parts = Array(url.pathComponents.dropFirst())
+        if parts.first == "watch" {
+            return valid(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "v" }?.value)
+        }
+        if parts.count >= 2, ["embed", "shorts", "live", "v"].contains(parts[0]) { return valid(parts[1]) }
+        return nil
+    }
+}
+
+/// The music slot. Each scene uses one source.
+enum MusicSlot: Codable, Hashable {
+    case spotify(SpotifyMusic)
+    case youtube(YouTubeClip)
+}
+
+/// What the projector shows. A YouTube video type comes next.
+enum WallSlot: Codable, Hashable {
+    case image(hash: String)
+}
+
 struct Preset: Codable, Identifiable, Hashable {
     var id = UUID().uuidString
     var name: String
@@ -27,22 +74,28 @@ struct Preset: Codable, Identifiable, Hashable {
     var hueSceneID: String?
     var hueDynamic = false
     var lightDesign: LightDesign?
-    var playlistURI: String?
-    var playlistName: String?
-    var shuffle = true
-    var volume: Int?
-    var imageHash: String?
+    /// nil keeps whatever music is playing.
+    var music: MusicSlot?
+    /// nil stops the previous scene's effect.
+    var effect: YouTubeClip?
+    var wall: WallSlot?
     var fadeSeconds: Double = 2
+
+    var imageHash: String? {
+        get { if case .image(let hash) = wall { hash } else { nil } }
+        set { wall = newValue.map { .image(hash: $0) } }
+    }
 }
 
 enum Channel: String, CaseIterable, Identifiable {
-    case hue = "Hue", music = "Spotify", tv = "TV"
+    case hue = "Hue", music = "Music", effect = "Effect", wall = "Wall"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .hue: "lightbulb.fill"
         case .music: "music.note"
-        case .tv: "tv.fill"
+        case .effect: "cloud.bolt.fill"
+        case .wall: "tv.fill"
         }
     }
 }
@@ -94,7 +147,8 @@ enum Keychain {
 /// Presets as JSON and images as content-addressed JPEGs in Documents.
 enum Store {
     private static let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    private static let presetsFile = documents.appendingPathComponent("presets.json")
+    /// v2 has scene slots. The cloud refills it, so an old v1 file is ignored.
+    private static let presetsFile = documents.appendingPathComponent("presets-v2.json")
     private static let imageDirectory: URL = {
         let url = documents.appendingPathComponent("images", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -140,26 +194,5 @@ enum Store {
         let hash = SHA256.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
         try? jpeg.write(to: imageDirectory.appendingPathComponent("\(hash).jpg"), options: .atomic)
         return hash
-    }
-
-    /// Placeholder artwork so the TV path can be tested with no assets.
-    static func placeholder(title: String, top: UIColor, bottom: UIColor) -> UIImage {
-        let size = CGSize(width: 1920, height: 1080)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let colors = [top.cgColor, bottom.cgColor] as CFArray
-            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-            context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont(name: "Georgia", size: 110) ?? UIFont.systemFont(ofSize: 110),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.85),
-            ]
-            let text = title as NSString
-            let textSize = text.size(withAttributes: attributes)
-            text.draw(at: CGPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2),
-                      withAttributes: attributes)
-        }
     }
 }

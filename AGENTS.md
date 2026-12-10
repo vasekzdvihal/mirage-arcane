@@ -1,5 +1,5 @@
 # AGENTS.md
-Native iPad app (SwiftUI, Swift 5 mode, iOS 17+) that fires a tabletop RPG scene with one tap: Hue lights, Spotify playlist, and an image on the projector. Personal use, never on the App Store.
+Native iPad app (SwiftUI, Swift 5 mode, iOS 17+) that fires a tabletop RPG scene with one tap: Hue lights, music from Spotify or YouTube, a YouTube effect sound, and an image on the projector. Personal use, never on the App Store.
 
 ## Commands (run from repo root)
 ```bash
@@ -8,11 +8,13 @@ scripts/install.sh      # rebuild and reinstall on the real iPad (free signing l
 xcodebuild -quiet -project MirageArcane.xcodeproj -scheme MirageIPad \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath build build
 PATH="$PWD/mcp/node_modules/.bin:$PATH" pnpm --dir mcp test   # MCP and security rules, on the Firebase emulator
+pnpm --dir mac-player test   # Mac player for YouTube
 ```
 
 ## Architecture
 - The Xcode project and both `Info.plist` files are generated. Edit `project.yml`, never the generated files.
-- Each system fires independently in `AppModel.fire`. One failure must never block the other two.
+- A scene is slots (lights, `music`, `effect`, `wall`), each a map with a `type`. Add a new source as a new type, not as new flat fields. Each slot fires independently in `AppModel.fire`. One failure must never block the others.
+- YouTube plays only through the Mac player (`mac-player/`) in a visible embedded player. YouTube's rules forbid hidden or audio-only players, and an iPad web view cannot sign in, so it would show ads.
 - The projector path is AirPlay Screen Mirroring from the iPad (`iPad/ExternalDisplay.swift`). The `TV/` app is only a fallback.
 - Keep the music code behind one module (`SpotifyClient`). Spotify's API rules change often.
 - The scene library lives in Firebase. Hue keys and Spotify tokens stay on their device and must never reach Firestore.
@@ -28,6 +30,7 @@ PATH="$PWD/mcp/node_modules/.bin:$PATH" pnpm --dir mcp test   # MCP and security
 - `pnpm` here is a zsh alias for corepack, so bash scripts need the corepack shims on `PATH`.
 - `pnpm --dir mcp test` needs ports 9099, 8085 and 9199. Other projects' emulators can hold them. Do not kill those; use a temporary config with other ports.
 - After changing `mcp/src`, run `pnpm --dir mcp build`. Claude Code runs `mcp/dist/index.js` from the main checkout, and new tools load only in a new session.
+- Chrome blocks sound until someone clicks the player page, so each session starts with a click on **Start** on the Mac. An agent cannot do that click.
 - Sign only with the Personal Team in `project.yml`. Never switch to the company teams that this Mac is also signed in to.
 - The app accepts any certificate from the bridge (`BridgeTrust`). Pin the Hue root CA before this leaves POC.
 
@@ -37,8 +40,9 @@ PATH="$PWD/mcp/node_modules/.bin:$PATH" pnpm --dir mcp test   # MCP and security
 3. Never commit tokens or Firebase config. This repo is public. The Spotify Client ID and Hue key are entered at runtime.
 
 ## Map
-- docs/architecture.md — how the app talks to Hue, Spotify and the projector, plus test hooks
+- docs/architecture.md — how the app talks to Hue, Spotify, the Mac player and the projector, plus test hooks
 - docs/backend.md — Firebase data model, security rules, MCP server, project setup
+- docs/scene-authoring.md — rules for building game-night scenes: D&D zone, table lamp, playlists, slots, sound effects
 - docs/setup.md — first-time setup on a new device, accounts, game-night checklist
 - docs/roadmap.md — what is done and what comes next
 - docs/analysis.md — original feasibility analysis, dated record with sources

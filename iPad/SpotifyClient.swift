@@ -189,6 +189,16 @@ final class SpotifyClient: NSObject, ASWebAuthenticationPresentationContextProvi
         return result
     }
 
+    /// Pauses Spotify when another music source takes over. Spotify answers 403 when it is already
+    /// paused and 404 when no player is active. Both mean there is nothing to pause.
+    func pause() async throws {
+        let (data, status) = try await call("PUT", "/me/player/pause")
+        log("Pause: HTTP \(status)")
+        guard (200..<300).contains(status) || status == 403 || status == 404 else {
+            throw AppError("Pause failed: HTTP \(status) \(String(decoding: data, as: UTF8.self))")
+        }
+    }
+
     /// Spotify does not guarantee order between player calls, so each step waits for the previous one.
     func play(contextURI: String, deviceID: String, deviceName: String, shuffle: Bool, volume: Int?) async throws {
         let visible = try await devices()
@@ -206,7 +216,10 @@ final class SpotifyClient: NSObject, ASWebAuthenticationPresentationContextProvi
         if let volume {
             try await command("Volume", "PUT", "/me/player/volume", query: ["volume_percent": "\(volume)", "device_id": id], attempts: 1)
         }
-        if let error = try await command("Play", "PUT", "/me/player/play", query: ["device_id": id], json: ["context_uri": contextURI]) {
+        // Without an offset, a shuffle left on by the previous scene picks a random first track.
+        var body: [String: Any] = ["context_uri": contextURI]
+        if !shuffle { body["offset"] = ["position": 0]; body["position_ms"] = 0 }
+        if let error = try await command("Play", "PUT", "/me/player/play", query: ["device_id": id], json: body) {
             throw AppError("Play failed: \(error)")
         }
         // Spotify rejects shuffle with 403 until a context is playing, so it must come after play.

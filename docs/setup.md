@@ -26,6 +26,14 @@ Run `scripts/firebase-config.sh`, which needs `firebase login` on this Mac. Or c
 3. Paste the Spotify Client ID and log in.
 4. Press play once in Spotify on the Mac, tap **Refresh players and playlists**, and choose the Mac.
 
+## Mac player for YouTube
+
+1. Sign in to YouTube Premium in Chrome on the Mac.
+2. `pnpm --dir mac-player install && pnpm --dir mac-player build`
+3. `pnpm --dir mac-player start`. It prints the Mac player key and opens the player window.
+4. Copy the key on the Mac, and paste it on the iPad in Setup > Mac player.
+5. If no player window opens, open `http://127.0.0.1:7420/player` in Chrome yourself.
+
 ## Agent tools on the Mac
 
 1. `pnpm --dir mcp install && pnpm --dir mcp build`
@@ -36,5 +44,6 @@ Run `scripts/firebase-config.sh`, which needs `firebase login` on this Mac. Or c
 
 1. Run `scripts/install.sh` if the last install is close to 7 days old.
 2. Connect the speaker to the Mac, open Spotify, and press play once.
-3. On the iPad, open Control Center > Screen Mirroring, and choose the Apple TV.
-4. Open Mirage Arcane and keep it open. The three icons at top left should be green.
+3. Run `pnpm --dir mac-player start`, and click **Start** in the player window. Keep the window visible.
+4. On the iPad, open Control Center > Screen Mirroring, and choose the Apple TV.
+5. Open Mirage Arcane and keep it open. The four icons at top left should be green.

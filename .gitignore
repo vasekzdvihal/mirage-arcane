@@ -15,3 +15,5 @@ node_modules/
 mcp/dist/
 *.log
 mcp/test/fixture.png
+mac-player/dist/
+HANDOFF.md

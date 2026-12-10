@@ -109,8 +109,11 @@ final class AppModel {
     var outputID = UserDefaults.standard.string(forKey: "spotify.output.id") ?? ""
     var outputName = UserDefaults.standard.string(forKey: "spotify.output.name") ?? ""
 
+    var macPlayerMessage = ""
+
     let tv = TVClient()
     let cloud = CloudStore()
+    let macPlayer = MacPlayerClient()
     var selectedCampaignID: String?
     private let hue = HueClient()
     private let spotify = SpotifyClient()
@@ -125,9 +128,10 @@ final class AppModel {
         spotify.clientID = spotifyClientID
         spotify.log = { [weak self] in self?.log("Spotify", $0) }
         tv.log = { [weak self] in self?.log("TV", $0) }
-        presets = Store.loadPresets() ?? Self.seedPresets()
-        Store.save(presets)
+        macPlayer.log = { [weak self] in self?.log("Mac", $0) }
+        presets = Store.loadPresets() ?? []
         tv.start()
+        macPlayer.start()
         cloud.onScenes = { [weak self] scenes in
             guard let self else { return }
             self.presets = scenes
@@ -175,16 +179,12 @@ final class AppModel {
                 if let first = presets.first { fire(first) }
             }
         }
-    }
-
-    private static func seedPresets() -> [Preset] {
-        let seeds: [(String, UIColor, UIColor)] = [
-            ("Barovia Forest", UIColor(red: 0.05, green: 0.16, blue: 0.13, alpha: 1), UIColor(red: 0.02, green: 0.04, blue: 0.06, alpha: 1)),
-            ("Ravenloft Entry", UIColor(red: 0.30, green: 0.05, blue: 0.08, alpha: 1), UIColor(red: 0.04, green: 0.02, blue: 0.05, alpha: 1)),
-            ("Temple", UIColor(red: 0.42, green: 0.30, blue: 0.12, alpha: 1), UIColor(red: 0.08, green: 0.05, blue: 0.10, alpha: 1)),
-        ]
-        return seeds.map { name, top, bottom in
-            Preset(name: name, imageHash: Store.importImage(Store.placeholder(title: name, top: top, bottom: bottom)))
+        if let index = arguments.firstIndex(of: "-macPlayerKey"), index + 1 < arguments.count {
+            macPlayer.key = arguments[index + 1]
+        }
+        if let index = arguments.firstIndex(of: "-firePreset"), index + 1 < arguments.count {
+            let name = arguments[index + 1]
+            Task { await spikeFire(name: name) }
         }
     }
 
@@ -230,24 +230,54 @@ final class AppModel {
         return result
     }
 
-    /// Each system runs on its own, so one failure never blocks the other two.
+    /// Each slot runs on its own, so one failure never blocks the others.
     func fire(_ preset: Preset) {
         activePresetID = preset.id
         log("Fire", "=== \(preset.name) ===")
         run(.hue, preset, enabled: preset.hueSceneID != nil && hue.isPaired) { [hue] in
             try await hue.recall(sceneID: preset.hueSceneID!, dynamic: preset.hueDynamic, fadeSeconds: preset.fadeSeconds)
         }
-        run(.music, preset, enabled: preset.playlistURI != nil && spotify.isLoggedIn) { [self] in
-            guard !outputName.isEmpty else { throw AppError("Choose a music output in Setup.") }
-            try await spotify.play(contextURI: preset.playlistURI!, deviceID: outputID, deviceName: outputName,
-                                   shuffle: preset.shuffle, volume: preset.volume)
+        run(.music, preset, enabled: preset.music != nil) { [self] in
+            switch preset.music! {
+            case .spotify(let music):
+                guard spotify.isLoggedIn else { throw AppError("Log in to Spotify in Setup.") }
+                guard !outputName.isEmpty else { throw AppError("Choose a music output in Setup.") }
+                quietly("Mac") { [macPlayer] in if macPlayer.isFound { try await macPlayer.stop(.music) } }
+                try await spotify.play(contextURI: music.uri, deviceID: outputID, deviceName: outputName,
+                                       shuffle: music.shuffle, volume: music.volume)
+            case .youtube(let clip):
+                quietly("Spotify") { [spotify] in if spotify.isLoggedIn { try await spotify.pause() } }
+                try await macPlayer.play(.music, clip)
+            }
         }
-        run(.tv, preset, enabled: preset.imageHash != nil) { [tv] in
+        if let effect = preset.effect {
+            run(.effect, preset, enabled: true) { [macPlayer] in try await macPlayer.play(.effect, effect) }
+        } else {
+            run(.effect, preset, enabled: false) {}
+            quietly("Mac") { [macPlayer] in if macPlayer.isFound { try await macPlayer.stop(.effect) } }
+        }
+        run(.wall, preset, enabled: preset.imageHash != nil) { [tv] in
             if ExternalStage.shared.isConnected {
                 try await ExternalStage.shared.show(hash: preset.imageHash!, fade: preset.fadeSeconds)
             } else {
                 try await tv.show(hash: preset.imageHash!, fade: preset.fadeSeconds)
             }
+        }
+    }
+
+    /// Silences music and effect. Lights and the wall image stay as they are.
+    func stopSound() {
+        log("Fire", "=== Stop sound ===")
+        quietly("Spotify") { [spotify] in if spotify.isLoggedIn { try await spotify.pause() } }
+        for slot in [MacPlayerClient.Slot.music, .effect] {
+            quietly("Mac") { [macPlayer] in if macPlayer.isFound { try await macPlayer.stop(slot) } }
+        }
+    }
+
+    /// A side step that must never fail the slot it belongs to, such as stopping the previous music source.
+    private func quietly(_ channel: String, _ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await action() } catch { log(channel, "Ignored: \(error.localizedDescription)") }
         }
     }
 
@@ -324,6 +354,24 @@ final class AppModel {
         } catch {
             writeSpikeStatus("PLAY_ERROR \(error.localizedDescription)\n\(logText)\n")
         }
+    }
+
+    /// Fires a scene by name once the cloud has delivered it, then reports every slot's result.
+    private func spikeFire(name: String) async {
+        for _ in 0..<30 where !presets.contains(where: { $0.name == name }) || !macPlayer.isFound {
+            try? await Task.sleep(for: .seconds(1))
+        }
+        guard let preset = presets.first(where: { $0.name == name }) else {
+            writeSpikeStatus("FIRE_ERROR no scene named \(name)\n")
+            return
+        }
+        fire(preset)
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !(statuses[preset.id]?.values.contains(.working) ?? true) { break }
+        }
+        let lines = Channel.allCases.map { "\($0.rawValue): \(String(describing: statuses[preset.id]?[$0] ?? .idle))" }
+        writeSpikeStatus((["FIRED \(name)"] + lines + [logText]).joined(separator: "\n") + "\n")
     }
 
     private func fireHueScene(_ sceneID: String) async {
@@ -433,6 +481,23 @@ final class AppModel {
             spotifyMessage = "\(spotifyDevices.count) players, \(playlists.count) playlists."
         } catch {
             spotifyMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: Mac player setup
+
+    func setMacPlayerKey(_ key: String) {
+        macPlayer.key = key.isEmpty ? nil : key
+    }
+
+    func checkMacPlayer() async {
+        macPlayerMessage = "Checking…"
+        do {
+            let status = try await macPlayer.status()
+            macPlayerMessage = !status.page ? "The player window is closed on the Mac."
+                : status.unlocked ? "Ready." : "Click Start in the player window on the Mac."
+        } catch {
+            macPlayerMessage = error.localizedDescription
         }
     }
 

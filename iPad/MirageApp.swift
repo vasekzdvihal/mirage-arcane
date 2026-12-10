@@ -71,6 +71,7 @@ struct StageView: View {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     ConnectionPill(symbol: "lightbulb.fill", isOn: model.huePaired)
                     ConnectionPill(symbol: "music.note", isOn: model.spotifyLoggedIn && !model.outputName.isEmpty)
+                    ConnectionPill(symbol: "desktopcomputer", isOn: model.macPlayer.isFound && model.macPlayer.key != nil)
                     ConnectionPill(symbol: "tv.fill", isOn: model.tv.isConnected || ExternalStage.shared.isConnected)
                 }
                 ToolbarItem(placement: .principal) {
@@ -84,6 +85,7 @@ struct StageView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Stop sound", systemImage: "stop.fill") { model.stopSound() }
                     Button("Log", systemImage: "list.bullet.rectangle") { sheet = .log }
                     Button("Setup", systemImage: "gearshape") { sheet = .setup }
                     Button("Add", systemImage: "plus") { sheet = .edit(Preset(name: "New scene")) }
@@ -264,6 +266,25 @@ struct SetupView: View {
                     }
                 }
 
+                Section {
+                    if let address = model.macPlayer.address {
+                        Label("Found at \(address)", systemImage: "checkmark.circle.fill")
+                    } else {
+                        Label("Not found. Start it on the Mac with: pnpm --dir mac-player start", systemImage: "desktopcomputer")
+                    }
+                    SecureField("Mac player key", text: Binding(
+                        get: { model.macPlayer.key ?? "" },
+                        set: { model.setMacPlayerKey($0.trimmingCharacters(in: .whitespacesAndNewlines)) }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Check") { Task { await model.checkMacPlayer() } }
+                    if !model.macPlayerMessage.isEmpty { Text(model.macPlayerMessage).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Mac player (YouTube)")
+                } footer: {
+                    Text("The Mac player prints its key when it starts. Copy it on the Mac and paste it here.")
+                }
+
                 Section("Projector") {
                     if ExternalStage.shared.isConnected {
                         Label("Second screen connected", systemImage: "checkmark.circle.fill")
@@ -282,11 +303,49 @@ struct SetupView: View {
     }
 }
 
+private enum MusicSource: String, CaseIterable, Identifiable {
+    case none = "None", spotify = "Spotify", youtube = "YouTube"
+    var id: String { rawValue }
+}
+
 struct PresetEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State var preset: Preset
+    @State private var preset: Preset
     @State private var photo: PhotosPickerItem?
+    @State private var musicSource: MusicSource
+    @State private var spotify: SpotifyMusic
+    @State private var musicLink: String
+    @State private var musicVolume: Int
+    @State private var effectLink: String
+    @State private var effectVolume: Int
+    @State private var isSaving = false
+
+    init(preset: Preset) {
+        _preset = State(initialValue: preset)
+        var spotify = SpotifyMusic(uri: "")
+        var musicClip: YouTubeClip?
+        switch preset.music {
+        case .spotify(let music): spotify = music
+        case .youtube(let clip): musicClip = clip
+        case nil: break
+        }
+        _musicSource = State(initialValue: preset.music == nil ? .none : musicClip == nil ? .spotify : .youtube)
+        _spotify = State(initialValue: spotify)
+        _musicLink = State(initialValue: musicClip.map { "https://youtu.be/\($0.videoId)" } ?? "")
+        _musicVolume = State(initialValue: musicClip?.volume ?? 100)
+        _effectLink = State(initialValue: preset.effect.map { "https://youtu.be/\($0.videoId)" } ?? "")
+        _effectVolume = State(initialValue: preset.effect?.volume ?? 100)
+    }
+
+    private var canSave: Bool {
+        switch musicSource {
+        case .none: break
+        case .spotify: if spotify.uri.isEmpty { return false }
+        case .youtube: if YouTubeClip.videoID(from: musicLink) == nil { return false }
+        }
+        return effectLink.isEmpty || YouTubeClip.videoID(from: effectLink) != nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -318,22 +377,44 @@ struct PresetEditor: View {
                     Toggle("Animated (dynamic scene)", isOn: $preset.hueDynamic)
                 }
 
-                Section("Music") {
-                    Picker("Playlist", selection: $preset.playlistURI) {
-                        Text("None").tag(String?.none)
-                        ForEach(model.playlists) { playlist in
-                            Text(playlist.name).tag(String?.some(playlist.uri))
+                Section {
+                    Picker("Source", selection: $musicSource) {
+                        ForEach(MusicSource.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    switch musicSource {
+                    case .none:
+                        EmptyView()
+                    case .spotify:
+                        Picker("Playlist", selection: $spotify.uri) {
+                            Text("Choose…").tag("")
+                            if !spotify.uri.isEmpty, !model.playlists.contains(where: { $0.uri == spotify.uri }) {
+                                Text(spotify.name ?? spotify.uri).tag(spotify.uri)
+                            }
+                            ForEach(model.playlists) { Text($0.name).tag($0.uri) }
                         }
+                        Toggle("Shuffle", isOn: $spotify.shuffle)
+                        Toggle("Set volume", isOn: Binding(
+                            get: { spotify.volume != nil },
+                            set: { spotify.volume = $0 ? 50 : nil }))
+                        if let volume = spotify.volume {
+                            VolumeSlider(volume: Binding(get: { volume }, set: { spotify.volume = $0 }))
+                        }
+                    case .youtube:
+                        YouTubeFields(link: $musicLink, volume: $musicVolume)
                     }
-                    Toggle("Shuffle", isOn: $preset.shuffle)
-                    Toggle("Set volume", isOn: Binding(
-                        get: { preset.volume != nil },
-                        set: { preset.volume = $0 ? 50 : nil }))
-                    if preset.volume != nil {
-                        Slider(value: Binding(
-                            get: { Double(preset.volume ?? 50) },
-                            set: { preset.volume = Int($0) }), in: 0...100, step: 5)
-                    }
+                } header: {
+                    Text("Music")
+                } footer: {
+                    Text("None keeps the music that is already playing. YouTube plays on the Mac player and pauses Spotify.")
+                }
+
+                Section {
+                    YouTubeFields(link: $effectLink, volume: $effectVolume)
+                } header: {
+                    Text("Effect")
+                } footer: {
+                    Text("A YouTube sound over the music, such as a thunderstorm. It loops until the next scene. Leave empty to stop the previous effect.")
                 }
 
                 Section("Projector image") {
@@ -348,10 +429,8 @@ struct PresetEditor: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") {
-                        model.save(preset)
-                        dismiss()
-                    }
+                    Button("Save") { Task { await save() } }
+                        .disabled(!canSave || isSaving)
                 }
             }
             .onChange(of: photo) { _, item in
@@ -362,6 +441,61 @@ struct PresetEditor: View {
                     }
                 }
             }
+        }
+    }
+
+    private func save() async {
+        isSaving = true
+        var result = preset
+        switch musicSource {
+        case .none:
+            result.music = nil
+        case .spotify:
+            var music = spotify
+            music.name = model.playlists.first { $0.uri == music.uri }?.name ?? music.name
+            result.music = .spotify(music)
+        case .youtube:
+            result.music = await clip(link: musicLink, volume: musicVolume, previous: preset.music.flatMap {
+                if case .youtube(let clip) = $0 { clip } else { nil }
+            }).map(MusicSlot.youtube)
+        }
+        result.effect = effectLink.isEmpty ? nil : await clip(link: effectLink, volume: effectVolume, previous: preset.effect)
+        model.save(result)
+        dismiss()
+    }
+
+    /// Keeps the known title when the video is unchanged, and asks YouTube for it otherwise.
+    private func clip(link: String, volume: Int, previous: YouTubeClip?) async -> YouTubeClip? {
+        guard let id = YouTubeClip.videoID(from: link) else { return nil }
+        let title = previous?.videoId == id ? previous?.title : await YouTubeClip.title(of: id)
+        return YouTubeClip(videoId: id, title: title, volume: volume)
+    }
+}
+
+private struct YouTubeFields: View {
+    @Binding var link: String
+    @Binding var volume: Int
+
+    var body: some View {
+        TextField("YouTube link", text: $link)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        if !link.isEmpty, YouTubeClip.videoID(from: link) == nil {
+            Text("This is not a YouTube video link.").foregroundStyle(.red)
+        }
+        if !link.isEmpty { VolumeSlider(volume: $volume) }
+    }
+}
+
+private struct VolumeSlider: View {
+    @Binding var volume: Int
+
+    var body: some View {
+        HStack {
+            Text("Volume")
+            Slider(value: Binding(get: { Double(volume) }, set: { volume = Int($0) }), in: 0...100, step: 5)
+            Text("\(volume)").monospacedDigit().foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
         }
     }
 }
