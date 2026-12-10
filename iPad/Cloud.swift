@@ -59,11 +59,9 @@ extension Preset {
         hueSceneID = data["hueSceneID"] as? String
         hueDynamic = data["hueDynamic"] as? Bool ?? false
         lightDesign = (data["lightDesign"] as? [String: Any]).flatMap(LightDesign.init(firestore:))
-        playlistURI = data["playlistURI"] as? String
-        playlistName = data["playlistName"] as? String
-        shuffle = data["shuffle"] as? Bool ?? true
-        volume = data["volume"] as? Int
-        imageHash = data["imageHash"] as? String
+        music = (data["music"] as? [String: Any]).flatMap(MusicSlot.init(firestore:))
+        effect = (data["effect"] as? [String: Any]).flatMap(YouTubeClip.init(firestore:))
+        wall = (data["wall"] as? [String: Any]).flatMap(WallSlot.init(firestore:))
         fadeSeconds = (data["fadeSeconds"] as? NSNumber)?.doubleValue ?? 2
     }
 
@@ -75,13 +73,63 @@ extension Preset {
             "hueSceneID": hueSceneID ?? NSNull(),
             "hueDynamic": hueDynamic,
             "lightDesign": lightDesign?.firestoreData ?? NSNull(),
-            "playlistURI": playlistURI ?? NSNull(),
-            "playlistName": playlistName ?? NSNull(),
-            "shuffle": shuffle,
-            "volume": volume ?? NSNull(),
-            "imageHash": imageHash ?? NSNull(),
+            "music": music?.firestoreData ?? NSNull(),
+            "effect": effect?.firestoreData ?? NSNull(),
+            "wall": wall?.firestoreData ?? NSNull(),
             "fadeSeconds": fadeSeconds,
         ]
+    }
+}
+
+// Each slot is stored as a map with a "type", so new types can be added without migrating old scenes.
+
+extension YouTubeClip {
+    init?(firestore data: [String: Any]) {
+        guard data["type"] as? String == "youtube", let id = data["videoId"] as? String,
+              YouTubeClip.videoID(from: id) == id else { return nil }
+        self.init(videoId: id, title: data["title"] as? String, volume: data["volume"] as? Int ?? 100)
+    }
+
+    var firestoreData: [String: Any] {
+        ["type": "youtube", "videoId": videoId, "title": title ?? NSNull(), "volume": volume]
+    }
+}
+
+extension MusicSlot {
+    init?(firestore data: [String: Any]) {
+        switch data["type"] as? String {
+        case "spotify":
+            guard let uri = data["uri"] as? String else { return nil }
+            self = .spotify(SpotifyMusic(uri: uri, name: data["name"] as? String,
+                                         shuffle: data["shuffle"] as? Bool ?? true, volume: data["volume"] as? Int))
+        case "youtube":
+            guard let clip = YouTubeClip(firestore: data) else { return nil }
+            self = .youtube(clip)
+        default:
+            return nil
+        }
+    }
+
+    var firestoreData: [String: Any] {
+        switch self {
+        case .spotify(let music):
+            ["type": "spotify", "uri": music.uri, "name": music.name ?? NSNull(), "shuffle": music.shuffle, "volume": music.volume ?? NSNull()]
+        case .youtube(let clip):
+            clip.firestoreData
+        }
+    }
+}
+
+extension WallSlot {
+    init?(firestore data: [String: Any]) {
+        guard data["type"] as? String == "image", let hash = data["hash"] as? String, Link.isValidHash(hash) else { return nil }
+        self = .image(hash: hash)
+    }
+
+    var firestoreData: [String: Any] {
+        switch self {
+        case .image(let hash): ["type": "image", "hash": hash]
+        }
     }
 }
 

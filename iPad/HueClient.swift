@@ -45,10 +45,10 @@ final class HueClient {
     private static func resolveFirstBridge() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_hue._tcp", domain: nil), using: .tcp)
-            var finished = false
+            let once = Once()
             browser.browseResultsChangedHandler = { results, _ in
-                guard !finished, let result = results.first else { return }
-                finished = true
+                guard !once.done, let result = results.first else { return }
+                once.done = true
                 browser.cancel()
                 // Prefer the .local name. App Transport Security refuses this bridge's certificate
                 // when the address is an IP in a public range.
@@ -76,6 +76,11 @@ final class HueClient {
             }
             browser.start(queue: .main)
         }
+    }
+
+    /// A flag for browser callbacks. They all run on the main queue, one at a time.
+    private final class Once: @unchecked Sendable {
+        var done = false
     }
 
     private func request(_ method: String, _ path: String, json: Any? = nil) async throws -> Data {

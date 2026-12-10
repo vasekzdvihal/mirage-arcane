@@ -51,6 +51,20 @@ const fakeBridge = createServer((request, response) => {
   });
 });
 
+const STORM = "aaaaaaaaaa1";
+const BLOCKED = "bbbbbbbbbb2";
+
+// Stands in for YouTube's oEmbed endpoint: one public video, one that does not allow embedding.
+const fakeOembed = createServer((request, response) => {
+  const video = new URL(new URL(request.url, "http://x").searchParams.get("url")).searchParams.get("v");
+  if (video !== STORM) {
+    response.statusCode = 401;
+    return response.end("Unauthorized");
+  }
+  response.setHeader("Content-Type", "application/json");
+  response.end(JSON.stringify({ title: "Thunderstorm 10 hours" }));
+});
+
 const call = async (name, args = {}) => {
   const response = await client.callTool({ name, arguments: args });
   return { ...response, value: response.isError ? undefined : JSON.parse(response.content[0].text) };
@@ -60,17 +74,26 @@ before(async () => {
   const app = initializeApp({ projectId, storageBucket: bucketName });
   uid = (await getAuth(app).createUser({ email })).uid;
   await new Promise((resolve) => fakeBridge.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => fakeOembed.listen(0, "127.0.0.1", resolve));
   client = new Client({ name: "test", version: "1" });
   await client.connect(new StdioClientTransport({
     command: "node",
     args: [join(here, "../dist/index.js")],
-    env: { ...process.env, MIRAGE_USER_EMAIL: email, MIRAGE_FIREBASE_PROJECT: projectId, MIRAGE_STORAGE_BUCKET: bucketName, MIRAGE_HUE_TEST_URL: `http://127.0.0.1:${fakeBridge.address().port}` },
+    env: {
+      ...process.env,
+      MIRAGE_USER_EMAIL: email,
+      MIRAGE_FIREBASE_PROJECT: projectId,
+      MIRAGE_STORAGE_BUCKET: bucketName,
+      MIRAGE_HUE_TEST_URL: `http://127.0.0.1:${fakeBridge.address().port}`,
+      MIRAGE_OEMBED_TEST_URL: `http://127.0.0.1:${fakeOembed.address().port}/oembed`,
+    },
   }));
 });
 
 after(async () => {
   await client.close();
   fakeBridge.close();
+  fakeOembed.close();
 });
 
 test("builds a library and attaches an image", async () => {
@@ -80,10 +103,10 @@ test("builds a library and attaches an image", async () => {
     locationId: location.id,
     name: "Forest",
     hueSceneID: "00000000-0000-4000-8000-000000000001",
-    playlistURI: "spotify:playlist:TestPlaylist123",
+    music: { type: "spotify", uri: "spotify:playlist:TestPlaylist123", name: "Creepy", volume: 40 },
   })).value;
 
-  await call("upsert_scene", { id: scene.id, volume: 40 });
+  await call("upsert_scene", { id: scene.id, effect: { type: "youtube", video: `https://www.youtube.com/watch?v=${STORM}&t=30`, volume: 60 } });
 
   const png = join(here, "fixture.png");
   await sharp({ create: { width: 5000, height: 2000, channels: 3, background: "#123" } }).png().toFile(png);
@@ -98,17 +121,32 @@ test("builds a library and attaches an image", async () => {
   const library = (await call("list_library")).value;
   const listed = library.campaigns[0].locations[0].scenes[0];
   assert.equal(listed.name, "Forest");
-  assert.equal(listed.volume, 40);
-  assert.equal(listed.shuffle, true);
-  assert.equal(listed.imageHash, attached.imageHash);
+  assert.deepEqual(listed.music, { type: "spotify", uri: "spotify:playlist:TestPlaylist123", name: "Creepy", shuffle: true, volume: 40 });
+  assert.deepEqual(listed.effect, { type: "youtube", videoId: STORM, title: "Thunderstorm 10 hours", volume: 60 });
+  assert.deepEqual(listed.wall, { type: "image", hash: attached.imageHash });
+
+  // Switching the music to YouTube replaces the whole slot, and null stops the effect.
+  await call("upsert_scene", { id: scene.id, music: { type: "youtube", video: `youtu.be/${STORM}` }, effect: null });
+  const updated = (await call("list_library")).value.campaigns[0].locations[0].scenes[0];
+  assert.deepEqual(updated.music, { type: "youtube", videoId: STORM, title: "Thunderstorm 10 hours", volume: 100 });
+  assert.equal(updated.effect, null);
 });
 
 test("rejects bad input", async () => {
+  const location = (await call("list_library")).value.campaigns[0].locations[0];
   assert.equal((await call("create_location", { campaignId: "missing", name: "x" })).isError, true);
   assert.equal((await call("upsert_scene", { name: "No location" })).isError, true);
   assert.equal((await call("upsert_scene", { locationId: "missing", name: "x" })).isError, true);
-  const badUri = await client.callTool({ name: "upsert_scene", arguments: { name: "x", locationId: "y", playlistURI: "http://evil" } });
+  const badUri = await client.callTool({ name: "upsert_scene", arguments: { name: "x", locationId: "y", music: { type: "spotify", uri: "http://evil" } } });
   assert.equal(badUri.isError, true);
+
+  const notYouTube = await call("upsert_scene", { locationId: location.id, name: "x", effect: { type: "youtube", video: "https://vimeo.com/123" } });
+  assert.equal(notYouTube.isError, true);
+  assert.match(notYouTube.content[0].text, /not a YouTube video/);
+  const blocked = await call("upsert_scene", { locationId: location.id, name: "x", music: { type: "youtube", video: BLOCKED } });
+  assert.equal(blocked.isError, true);
+  assert.match(blocked.content[0].text, /does not allow playing outside YouTube/);
+  assert.equal((await call("list_library")).value.campaigns[0].locations[0].scenes.length, 1);
 });
 
 test("security rules allow only the owner", async () => {

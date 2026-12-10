@@ -55,9 +55,10 @@ targets:
             UIWindowSceneSessionRoleExternalDisplayNonInteractive:
               - UISceneConfigurationName: External Display
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).ExternalDisplaySceneDelegate
-        NSLocalNetworkUsageDescription: Mirage Arcane talks to your Hue Bridge and your Apple TV.
+        NSLocalNetworkUsageDescription: Mirage Arcane talks to your Hue Bridge, your Apple TV, and the Mac player.
         NSBonjourServices:
           - _hue._tcp
+          - _mirage-player._tcp
           - _mirage-arcane._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

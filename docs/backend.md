@@ -15,7 +15,17 @@ All paths sit under `users/{uid}`. Collections are flat and linked by id.
 |---|---|
 | `campaigns/{id}` | `name`, `order` |
 | `locations/{id}` | `campaignId`, `name`, `order` |
-| `scenes/{id}` | `locationId`, `name`, `order`, `hueSceneID`, `hueDynamic`, `playlistURI`, `playlistName`, `shuffle`, `volume`, `imageHash`, `fadeSeconds` |
+| `scenes/{id}` | `locationId`, `name`, `order`, `hueSceneID`, `hueDynamic`, `lightDesign`, `music`, `effect`, `wall`, `fadeSeconds` |
+
+The slots `music`, `effect` and `wall` are maps with a `type`, or null:
+
+| Type | Fields |
+|---|---|
+| `spotify` (music) | `uri`, `name`, `shuffle`, `volume` (null leaves the volume) |
+| `youtube` (music, effect) | `videoId`, `title`, `volume` |
+| `image` (wall) | `hash` |
+
+Scenes written before 2026-11-15 still carry the old flat fields `playlistURI`, `playlistName`, `shuffle`, `volume` and `imageHash`. The app ignores them. The live library was copied into the slots on 2026-11-15.
 
 Images are JPEGs in Storage at `users/{uid}/images/{sha256}.jpg`, at most 4K.
 
@@ -37,7 +47,7 @@ Runs on the Mac and uses Application Default Credentials. It finds the owner thr
 |---|---|
 | `list_library` | All campaigns, locations and scenes with their ids |
 | `create_campaign`, `create_location` | Build the structure |
-| `upsert_scene` | Create a scene, or change fields of one |
+| `upsert_scene` | Create a scene, or change fields or slots of one. A YouTube video is checked with YouTube's oEmbed endpoint, which also gives its title. Private, missing and embed-blocked videos are refused |
 | `delete_scene` | Delete one scene |
 | `attach_image` | Set a scene image from a file or URL |
 
