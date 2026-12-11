@@ -42,7 +42,7 @@ pnpm --dir mac-player test   # Mac player for YouTube
 ## Map
 - docs/architecture.md — how the app talks to Hue, Spotify, the Mac player and the projector, plus test hooks
 - docs/backend.md — Firebase data model, security rules, MCP server, project setup
-- docs/scene-authoring.md — rules for building game-night scenes: D&D zone, table lamp, playlists, slots, sound effects
+- docs/scene-authoring.md — how agents build game-night scenes: workflow, tools, the user's rules, current library state
 - docs/setup.md — first-time setup on a new device, accounts, game-night checklist
 - docs/roadmap.md — what is done and what comes next
 - docs/analysis.md — original feasibility analysis, dated record with sources
